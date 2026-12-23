@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<title>Une-deux</title>
+<meta name="claude:search" content="Une-deux, a one-tap football arcade game in French. The ball circles your player; tap to pass it to the next teammate, avoid defenders, then beat the goalkeeper. Endless, short rounds with a best score. Minimal top-down pitch that changes colour after each goal. Also: soccer passing game, timing game, casual mobile game.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="Un doigt, un ballon, des passes. Jusqu'où iras-tu ?">
+<meta name="theme-color" content="#2f7d5b">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Une-deux">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-180.png">
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;overflow:hidden;overscroll-behavior:none;background:#2f7d5b}
+body{position:fixed;inset:0;color:#fff;font:600 17px/1.4 ui-rounded,"SF Pro Rounded",system-ui,sans-serif;
+  -webkit-user-select:none;user-select:none;-webkit-touch-callout:none;touch-action:none}
+canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+#score{position:absolute;top:calc(env(safe-area-inset-top,0px) + 14px);left:0;right:0;text-align:center;
+  font-size:64px;font-weight:800;line-height:1;pointer-events:none;font-variant-numeric:tabular-nums}
+#mute{position:absolute;top:calc(env(safe-area-inset-top,0px) + 14px);right:calc(env(safe-area-inset-right,0px) + 16px);
+  width:44px;height:44px;border:0;border-radius:50%;background:#0003;color:#fff;padding:11px}
+#mute svg{display:block;width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+#mute .off,#mute[aria-pressed=true] .on{display:none}#mute[aria-pressed=true] .off{display:inline}
+:focus-visible{outline:3px solid #fff;outline-offset:3px}
+.panel{position:absolute;left:0;right:0;top:17%;padding:0 24px;text-align:center;pointer-events:none;transition:opacity .2s}
+.panel[hidden]{display:block;opacity:0;visibility:hidden}
+h1{font-size:52px;font-weight:800;line-height:1.05;letter-spacing:-.02em}
+.panel p{margin:10px auto 0;max-width:300px}
+#final{font-size:112px;font-weight:800;line-height:1;font-variant-numeric:tabular-nums}
+#why{font-size:26px;font-weight:800}
+#go{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom,0px) + 28px);
+  min-height:54px;padding:0 34px;border:0;border-radius:27px;background:#fff;color:#17382b;font:inherit;font-size:19px;font-weight:800}
+#go[hidden]{display:none}
+@media(max-height:560px){.panel{top:9%}h1{font-size:38px}#final{font-size:64px}}
+</style>
+</head>
+<body>
+<canvas id="c" role="img" aria-label="Terrain de foot vu de dessus. Touche l'écran ou appuie sur Espace pour faire la passe."></canvas>
+<div id="score" hidden>0</div>
+<section class="panel" id="home">
+  <h1>Une-deux</h1>
+  <p>Touche l'écran quand le ballon pointe vers ton coéquipier.</p>
+  <p id="homeBest"></p>
+</section>
+<section class="panel" id="over" hidden aria-live="polite">
+  <div id="why"></div>
+  <div id="final">0</div>
+  <p id="detail"></p>
+</section>
+<button id="go">Jouer</button>
+<button id="mute" aria-label="Couper le son" aria-pressed="false">
+  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9z"/><path class="on" d="M16.5 9a4 4 0 0 1 0 6M19 6.5a8 8 0 0 1 0 11"/><path class="off" d="M17 9.5l5 5M22 9.5l-5 5"/></svg>
+</button>
+<script>
+/* ---------- Réglages : tout l'équilibrage du jeu est ici ---------- */
+const W = 390;               // largeur du terrain, en unités de jeu
+const EDGE = 14;             // position des lignes de touche
+const ORBIT = 34;            // distance ballon - joueur
+const BALL = 8, DEF = 14, SPEED = 640;
+const PERFECT = 8;           // écart maximal pour une passe parfaite
+const spin   = n => Math.min(4.3, 2.4 + n * .035);   // vitesse du ballon (rad/s)
+const reach  = n => Math.max(29, 43 - n * .22);      // rayon de réception
+const time   = n => Math.max(4.6, 7 - n * .05);      // temps avant le tacle (3 tours minimum)
+const passes = g => Math.min(8, 4 + g);              // passes avant chaque but
+
+// Un terrain par but marqué : pelouse, bande tondue, adversaires
+const FIELDS = [
+  ['#2f7d5b', '#35875f', '#ff7a66'], ['#2d5f8b', '#336895', '#ffb14a'],
+  ['#a9573f', '#b36048', '#2b2f4a'], ['#4d4a86', '#565392', '#ff8f7a'],
+  ['#2b6f76', '#317a81', '#ffc557'], ['#30343d', '#373c46', '#ff6f61'],
+].map(p => p.map(h => [1, 3, 5].map(i => parseInt(h.substr(i, 2), 16))));
+
+const $ = id => document.getElementById(id);
+const cv = $('c'), ctx = cv.getContext('2d');
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+const rnd = (a, b) => a + Math.random() * (b - a);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const store = {
+  get(k) { try { return localStorage.getItem('une-deux.' + k); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem('une-deux.' + k, v); } catch {} },
+};
+
+/* ---------- État ---------- */
+let mode = 'home';           // home | play | over
+let phase = 'orbit';         // orbit | fly | goal | dead
+let best = +store.get('best') || 0, muted = store.get('muted') === '1';
+let nodes, cur, ball, score, goals, n, combo, clock, wait, overAt = 0, started;
+let cam = 0, H = 844, S = 1, OX = 0, shake = 0, now = 0;
+let bits = [], notes = [], trail = [];
+let pal = FIELDS[0].map(c => [...c]);
+
+/* ---------- Construction du terrain ---------- */
+// Un nœud est un joueur { x, y, def } ou un but { goal, x, y, keeper }.
+// def : le défenseur qui coupe la trajectoire menant à ce joueur.
+function addSection(y, g, firstX) {
+  let x = firstX, count = passes(g);
+  const from = nodes.length;
+  nodes.push({ x, y, start: true });
+  for (let i = 1; i <= count; i++) {
+    const px = x, py = y, last = i === count;
+    do x = last ? rnd(125, 265) : rnd(62, W - 62); while (Math.abs(x - px) < (last ? 0 : 45));
+    y -= rnd(135, 180);
+    const node = { x, y };
+    const chance = g === 0 ? (i > 2 ? .5 : 0) : Math.min(.9, .5 + g * .1);
+    if (Math.random() < chance) {
+      const len = Math.hypot(x - px, y - py);
+      node.def = { mx: (px + x) / 2, my: (py + y) / 2, nx: -(y - py) / len, ny: (x - px) / len,
+        amp: rnd(48, 66), w: rnd(1.3, 1.7) + Math.min(1, g * .12), ph: rnd(0, 6.28) };
+    }
+    nodes.push(node);
+  }
+  nodes.push({ goal: true, x: W / 2, y: y - 185, half: 66, amp: 40, w: 1.5 + Math.min(1.4, g * .2), ph: rnd(0, 6.28) });
+  return from;
+}
+const defPos = (d, t = now) => { const k = Math.sin(t * d.w + d.ph) * d.amp; return { x: d.mx + d.nx * k, y: d.my + d.ny * k }; };
+const keeperX = (g, t = now) => g.x + Math.sin(t * g.w + g.ph) * g.amp;
+
+function reset() {
+  nodes = []; score = goals = n = combo = 0; started = false;
+  bits = []; notes = []; trail = [];
+  addSection(0, 0, W / 2);
+  cur = 0; phase = 'orbit'; clock = time(0);
+  ball = { x: W / 2, y: ORBIT, a: Math.PI / 2, r: ORBIT, dir: 1, roll: 0 };
+  cam = camGoal();
+}
+const camGoal = () => nodes[cur].y - H * .72;
+
+/* ---------- Actions ---------- */
+function tap() {
+  unlock();
+  if (mode === 'home') return play();
+  if (mode === 'over') { if (performance.now() - overAt > 450) play(); return; }
+  if (phase !== 'orbit') return;
+  const c = nodes[cur];
+  ball.dx = Math.cos(ball.a); ball.dy = Math.sin(ball.a);
+  ball.x = c.x + ball.dx * ball.r; ball.y = c.y + ball.dy * ball.r;
+  phase = 'fly'; started = true; trail = [];
+  sfx.kick();
+}
+function play() {
+  if (mode === 'over') reset();
+  mode = 'play'; ui();
+}
+function lose(why) {
+  phase = 'dead'; wait = .55; shake = 1; combo = 0; lose.why = why;
+  burst(ball.x, ball.y, 12, '#ffffff'); sfx.lose();
+}
+function finish() {
+  mode = 'over'; overAt = performance.now();
+  const record = score > best;
+  if (record) { best = score; store.set('best', best); }
+  $('why').textContent = record ? 'Nouveau record !' : lose.why;
+  $('final').textContent = score;
+  $('detail').textContent = (goals === 1 ? '1 but' : goals + ' buts') + ' · Record ' + best;
+  ui();
+}
+function receive(i) {
+  const m = nodes[i], c = nodes[cur], skip = i - cur - 1;
+  const off = Math.abs(ball.dx * (m.y - c.y) - ball.dy * (m.x - c.x));
+  let pts = 1, txt = '';
+  if (off < PERFECT) { combo++; pts += Math.min(combo, 5); txt = combo > 1 ? 'Parfait ×' + combo : 'Parfait'; }
+  else combo = 0;
+  if (skip > 0) { pts += 3 * skip; txt = 'Transversale'; }
+  score += pts; n++;
+  cur = i; phase = 'orbit'; clock = time(n);
+  ball.a = Math.atan2(ball.y - m.y, ball.x - m.x);
+  ball.r = Math.hypot(ball.y - m.y, ball.x - m.x);
+  ball.dir = n < 4 ? 1 : Math.random() < .5 ? -1 : 1;
+  m.pop = 1;
+  if (txt) { note(m.x, m.y - 48, txt + '  +' + pts); burst(m.x, m.y, 8, '#ffffff'); }
+  sfx.pass(off < PERFECT ? combo : 0); showScore();
+}
+function scored(i) {
+  const g = nodes[i], corner = Math.abs(ball.x - g.x) > g.half - 22, pts = corner ? 8 : 5;
+  score += pts; goals++; cur = i; phase = 'goal'; wait = 1;
+  g.net = 1; shake = .6;
+  note(g.x, g.y + 74, (corner ? 'Lucarne !  +' : 'But !  +') + pts, 34);
+  for (const c of ['#ffffff', '#ffe08a', '#ff9d8a']) burst(ball.x, g.y, 14, c);
+  sfx.goal(); showScore();
+}
+function nextHalf() {
+  const g = nodes[cur], x = rnd(120, 270);
+  cur = addSection(g.y - 190, goals, x);
+  phase = 'orbit'; clock = time(n) + 1.2; trail = [];
+  ball = { ...ball, a: Math.PI / 2, r: 0, dir: 1, x, y: g.y - 190 };
+  // On oublie ce qui est loin derrière
+  const drop = nodes.findIndex(k => k === g); nodes.splice(0, drop); cur -= drop;
+}
+
+/* ---------- Simulation (pas fixe) ---------- */
+function step(dt) {
+  now += dt;
+  const want = FIELDS[goals % FIELDS.length], k = 1 - Math.exp(-dt * 3);
+  pal.forEach((c, i) => c.forEach((v, j) => c[j] = v + (want[i][j] - v) * k));
+  cam += (camGoal() - cam) * (1 - Math.exp(-dt * 6));
+  shake = Math.max(0, shake - dt * 3);
+  for (const m of nodes) { if (m.pop) m.pop = Math.max(0, m.pop - dt * 4); if (m.net) m.net = Math.max(0, m.net - dt * 1.5); }
+  bits = bits.filter(b => (b.t -= dt) > 0);
+  for (const b of bits) { b.x += b.vx * dt; b.y += b.vy * dt; b.vx *= 1 - 2.5 * dt; b.vy *= 1 - 2.5 * dt; }
+  notes = notes.filter(b => (b.t -= dt) > 0);
+
+  if (phase === 'orbit') {
+    const c = nodes[cur];
+    ball.a += spin(n) * ball.dir * dt; ball.roll += dt * 5;
+    ball.r += (ORBIT - ball.r) * (1 - Math.exp(-dt * 14));
+    ball.x = c.x + Math.cos(ball.a) * ball.r; ball.y = c.y + Math.sin(ball.a) * ball.r;
+    if (mode === 'play' && started && (clock -= dt) <= 0) lose('Taclé !');
+  } else if (phase === 'fly') {
+    trail.push({ x: ball.x, y: ball.y }); if (trail.length > 22) trail.shift();
+    ball.x += ball.dx * SPEED * dt; ball.y += ball.dy * SPEED * dt; ball.roll += dt * 16;
+    for (let i = cur + 1; i < nodes.length; i++) {
+      const m = nodes[i];
+      if (m.def) { const d = defPos(m.def); if (Math.hypot(ball.x - d.x, ball.y - d.y) < DEF + BALL) return lose('Intercepté !'); }
+      if (m.goal) {
+        if (ball.y > m.y) continue;
+        if (Math.abs(ball.x - m.x) > m.half) return lose('À côté !');
+        return Math.abs(ball.x - keeperX(m)) < 25 ? lose('Arrêt du gardien !') : scored(i);
+      }
+      if (Math.hypot(ball.x - m.x, ball.y - m.y) < reach(n)) return receive(i);
+    }
+    if (ball.x < EDGE - BALL || ball.x > W - EDGE + BALL || ball.y > cam + H || ball.y < cam - 20) lose('En touche !');
+  } else if (phase === 'goal') {
+    const g = nodes[cur];
+    ball.x += ball.dx * 40 * dt; ball.y += (g.y - 17 - ball.y) * (1 - Math.exp(-dt * 12));
+    if ((wait -= dt) <= 0) nextHalf();
+  } else if (mode === 'play' && (wait -= dt) <= 0) finish();
+}
+
+/* ---------- Effets ---------- */
+function burst(x, y, count, c) {
+  if (calm.matches) return;
+  while (count--) { const a = rnd(0, 6.28), v = rnd(60, 260); bits.push({ x, y, c, vx: Math.cos(a) * v, vy: Math.sin(a) * v, t: rnd(.3, .8), r: rnd(1.5, 4) }); }
+}
+const note = (x, y, s, size = 19) => notes.push({ x: clamp(x, 90, W - 90), y, s, size, t: 1 });
+
+let ac;
+function unlock() {
+  try { ac ||= new (window.AudioContext || window.webkitAudioContext)(); if (ac.state !== 'running') ac.resume(); } catch {}
+}
+function tone(f, f2, len, vol, type = 'sine', at = 0) {
+  if (muted || !ac) return;
+  const t = ac.currentTime + at, o = ac.createOscillator(), g = ac.createGain();
+  o.type = type; o.frequency.setValueAtTime(f, t); o.frequency.exponentialRampToValueAtTime(f2, t + len);
+  g.gain.setValueAtTime(.0001, t); g.gain.linearRampToValueAtTime(vol, t + .008); g.gain.exponentialRampToValueAtTime(.0001, t + len);
+  o.connect(g).connect(ac.destination); o.start(t); o.stop(t + len + .02);
+}
+function crowd() {
+  if (muted || !ac) return;
+  const len = 1.5, b = ac.createBuffer(1, ac.sampleRate * len, ac.sampleRate), d = b.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  const s = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain(), t = ac.currentTime;
+  s.buffer = b; f.type = 'bandpass'; f.frequency.value = 900; f.Q.value = .7;
+  g.gain.setValueAtTime(.0001, t); g.gain.linearRampToValueAtTime(.16, t + .2); g.gain.exponentialRampToValueAtTime(.0001, t + len);
+  s.connect(f).connect(g).connect(ac.destination); s.start();
+}
+const sfx = {
+  kick() { tone(190, 60, .11, .35); },
+  pass(c) { const f = 392 * 2 ** ([0, 2, 4, 7, 9, 12][Math.min(c, 5)] / 12); tone(f, f, .16, .13, 'triangle'); if (c) tone(f * 1.5, f * 1.5, .2, .08, 'triangle', .06); },
+  goal() { [523, 659, 784].forEach((f, i) => tone(f, f, .3, .12, 'triangle', i * .08)); crowd(); },
+  lose() { tone(220, 90, .35, .16, 'triangle'); },
+};
+
+/* ---------- Dessin ---------- */
+const css = (c, a = 1) => `rgba(${c.map(Math.round)},${a})`;
+const disc = (x, y, r) => { ctx.beginPath(); ctx.arc(x, y, r, 0, 6.2832); ctx.fill(); };
+function person(x, y, a, shirt, hair, size = 1, arms = 0) {
+  ctx.save(); ctx.translate(x, y);
+  ctx.fillStyle = '#0003'; ctx.beginPath(); ctx.ellipse(3 * size, 5 * size, 16 * size, 12 * size, 0, 0, 6.2832); ctx.fill();
+  ctx.rotate(a + Math.PI / 2); ctx.scale(size, size);
+  if (arms) { ctx.strokeStyle = '#e9b48f'; ctx.lineWidth = 6; ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(-arms, -4); ctx.lineTo(0, 0); ctx.lineTo(arms, -4); ctx.stroke(); }
+  ctx.fillStyle = shirt; ctx.beginPath(); ctx.roundRect(-15, -8, 30, 16, 8); ctx.fill();
+  ctx.fillStyle = '#0000001c'; ctx.beginPath(); ctx.roundRect(-15, 1, 30, 7, [0, 0, 7, 7]); ctx.fill();
+  ctx.fillStyle = '#e9b48f'; disc(0, -2, 7); ctx.fillStyle = hair; disc(0, 0, 6.6);
+  ctx.restore();
+}
+function drawBall() {
+  const { x, y, roll } = ball;
+  ctx.fillStyle = '#0004'; disc(x + 3, y + 5, BALL);
+  ctx.fillStyle = '#fff'; disc(x, y, BALL);
+  ctx.save(); ctx.beginPath(); ctx.arc(x, y, BALL, 0, 6.2832); ctx.clip();
+  ctx.fillStyle = '#26303a'; disc(x, y, 2.6);
+  for (let i = 0; i < 5; i++) { const a = roll + i * 1.2566; disc(x + Math.cos(a) * 7.6, y + Math.sin(a) * 7.6, 2.3); }
+  ctx.restore();
+}
+function drawGoal(g) {
+  const l = g.x - g.half, w = g.half * 2, d = 30 + (g.net || 0) * 9;
+  ctx.strokeStyle = '#ffffff70'; ctx.lineWidth = 2.5;
+  ctx.beginPath(); ctx.moveTo(EDGE, g.y); ctx.lineTo(W - EDGE, g.y);
+  ctx.rect(g.x - 130, g.y, 260, 118); ctx.rect(g.x - 86, g.y, 172, 50);
+  ctx.moveTo(g.x + 38, g.y + 118); ctx.arc(g.x, g.y + 95, 44.4, .545, Math.PI - .545); ctx.stroke();
+  ctx.fillStyle = '#ffffff1f'; ctx.fillRect(l, g.y - d, w, d);
+  ctx.strokeStyle = '#ffffff55'; ctx.lineWidth = 1; ctx.beginPath();
+  for (let i = 1; i < 12; i++) { ctx.moveTo(l + w * i / 12, g.y); ctx.lineTo(l + w * i / 12, g.y - d); }
+  for (let i = 1; i < 4; i++) { ctx.moveTo(l, g.y - d * i / 4); ctx.lineTo(l + w, g.y - d * i / 4); }
+  ctx.stroke();
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = 5; ctx.lineJoin = ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(l, g.y); ctx.lineTo(l, g.y - d); ctx.lineTo(l + w, g.y - d); ctx.lineTo(l + w, g.y); ctx.stroke();
+}
+function draw() {
+  const dpr = Math.min(devicePixelRatio || 1, 3), q = S * dpr;
+  const j = calm.matches ? 0 : shake * 5;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = css(pal[0]); ctx.fillRect(0, 0, innerWidth, innerHeight);
+  ctx.setTransform(q, 0, 0, q, OX * dpr, 0);
+  ctx.translate(Math.sin(now * 70) * j, -cam + Math.cos(now * 57) * j);
+
+  // Pelouse, sur toute la largeur de l'écran
+  const wide = OX / S + 20;
+  ctx.fillStyle = css(pal[1]);
+  for (let y = Math.floor((cam - 20) / 180) * 180; y < cam + H + 20; y += 180) ctx.fillRect(-wide, y, W + wide * 2, 90);
+  ctx.strokeStyle = '#ffffff70'; ctx.lineWidth = 2.5;
+  ctx.beginPath(); for (const x of [EDGE, W - EDGE]) { ctx.moveTo(x, cam - 20); ctx.lineTo(x, cam + H + 20); } ctx.stroke();
+  for (const m of nodes) if (m.start) {
+    ctx.beginPath(); ctx.moveTo(EDGE, m.y); ctx.lineTo(W - EDGE, m.y); ctx.moveTo(m.x + 78, m.y); ctx.arc(m.x, m.y, 78, 0, 6.2832); ctx.stroke();
+  }
+  for (const m of nodes) if (m.goal) drawGoal(m);
+
+  const c = nodes[cur], next = nodes[cur + 1];
+  if (next && !next.goal && phase !== 'goal') {        // zone de réception
+    ctx.fillStyle = '#ffffff24'; disc(next.x, next.y, reach(n));
+    ctx.strokeStyle = '#ffffffb0'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(next.x, next.y, reach(n), 0, 6.2832); ctx.stroke();
+  }
+  if (phase === 'orbit') {                              // visée, plus courte avec l'expérience
+    const len = n < 3 ? 170 : 62, ux = Math.cos(ball.a), uy = Math.sin(ball.a);
+    ctx.fillStyle = '#fff';
+    for (let d = 18; d < len; d += 13) { ctx.globalAlpha = .85 * (1 - d / len); disc(ball.x + ux * d, ball.y + uy * d, 2.2); }
+    ctx.globalAlpha = 1;
+    if (started && mode === 'play') {                   // temps restant
+      const p = clamp(clock / time(n), 0, 1);
+      ctx.strokeStyle = p < .3 ? css(pal[2]) : '#ffffffd0'; ctx.lineWidth = 4; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.arc(c.x, c.y, 23, -1.5708, -1.5708 + 6.2832 * p); ctx.stroke();
+    }
+  }
+  trail.forEach((t, i) => { ctx.globalAlpha = phase === 'fly' ? i / trail.length * .35 : 0; ctx.fillStyle = '#fff'; disc(t.x, t.y, BALL * i / trail.length); });
+  ctx.globalAlpha = 1;
+
+  nodes.forEach((m, i) => {
+    if (m.y < cam - 60 || m.y > cam + H + 60 || (mode === 'home' && i > 1)) return;
+    if (m.goal) return person(keeperX(m), m.y + 5, Math.PI / 2, '#ffe08a', '#3a2c25', 1, 24);
+    const to = nodes[i + 1], look = i === cur ? (to ? Math.atan2(to.y - m.y, to.x - m.x) : -1.57) : Math.atan2(ball.y - m.y, ball.x - m.x);
+    ctx.globalAlpha = i < cur ? .45 : 1;
+    person(m.x, m.y, look, '#fff', ['#3a2c25', '#1f2328', '#a8703a'][i % 3], 1 + (m.pop || 0) * .22);
+    if (m.def && i > cur) { const d = defPos(m.def); person(d.x, d.y, Math.atan2(ball.y - d.y, ball.x - d.x), css(pal[2]), '#2a2422', .95); }
+    ctx.globalAlpha = 1;
+  });
+  drawBall();
+  for (const b of bits) { ctx.globalAlpha = Math.min(1, b.t * 3); ctx.fillStyle = b.c; disc(b.x, b.y, b.r); }
+  ctx.textAlign = 'center'; ctx.fillStyle = '#fff';
+  for (const t of notes) { ctx.globalAlpha = Math.min(1, t.t * 3); ctx.font = `800 ${t.size}px ui-rounded,"SF Pro Rounded",system-ui,sans-serif`; ctx.fillText(t.s, t.x, t.y - (1 - t.t) * 22); }
+  ctx.globalAlpha = 1;
+  if (mode !== 'play') { ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.fillStyle = css(pal[0].map(v => v * .5), mode === 'over' ? .84 : .3); ctx.fillRect(0, 0, innerWidth, innerHeight); }
+}
+
+/* ---------- Interface et boucle ---------- */
+const showScore = () => $('score').textContent = score;
+function ui() {
+  $('home').hidden = mode !== 'home'; $('over').hidden = mode !== 'over';
+  $('score').hidden = mode !== 'play'; $('go').hidden = mode === 'play';
+  $('go').textContent = mode === 'over' ? 'Rejouer' : 'Jouer';
+  $('homeBest').textContent = best ? 'Record ' + best : '';
+  $('mute').setAttribute('aria-pressed', muted); showScore();
+}
+function resize() {
+  const dpr = Math.min(devicePixelRatio || 1, 3);
+  cv.width = innerWidth * dpr; cv.height = innerHeight * dpr;
+  S = Math.min(innerWidth / W, innerHeight / 640); H = innerHeight / S; OX = (innerWidth - W * S) / 2;
+  if (nodes) cam = camGoal();
+}
+addEventListener('resize', resize);
+addEventListener('pointerdown', e => { if (e.isPrimary && !e.target.closest('#mute')) { e.preventDefault(); tap(); } });
+addEventListener('pointerup', unlock);                  // iOS n'autorise le son qu'au relâchement
+addEventListener('keydown', e => {
+  if (e.target.closest?.('#mute') || e.repeat) return;
+  if (e.code === 'Space' || e.code === 'Enter') { e.preventDefault(); tap(); }
+});
+$('mute').addEventListener('click', () => { muted = !muted; store.set('muted', muted ? 1 : 0); ui(); $('mute').blur(); });
+for (const t of ['contextmenu', 'gesturestart', 'dblclick']) addEventListener(t, e => e.preventDefault());
+
+let prev = 0, acc = 0;
+function frame(t) {
+  acc += Math.min(.05, (t - prev) / 1000 || 0); prev = t;   // en arrière-plan, le jeu se met en pause
+  while (acc >= 1 / 120) { step(1 / 120); acc -= 1 / 120; }
+  draw(); requestAnimationFrame(frame);
+}
+resize(); reset(); ui(); requestAnimationFrame(frame);
+try { navigator.serviceWorker?.register('./sw.js').catch(() => {}); } catch {}
+</script>
+</body>
+</html>
