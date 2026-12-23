@@ -88,7 +88,7 @@ h1{font-size:52px;font-weight:800;line-height:1.05;letter-spacing:-.02em}
 const W = 390;               // largeur du terrain, en unités de jeu
 const EDGE = 14;             // position des lignes de touche
 const ORBIT = 34;            // distance ballon - joueur
-const BALL = 8, DEF = 14, SPEED = 640;
+const BALL = 8, DEF = 8, SPEED = 640;    // DEF : épaisseur du corps dessiné, pour un contact juste
 const PERFECT = 11;          // écart maximal pour une passe parfaite
 const HOT = 3, HOT_PERFECT = 17, HOT_SPEED = .85;    // « en feu » : série requise, tolérance, ralenti
 const RISKY = .62;           // taille de la zone de réception risquée
@@ -96,6 +96,7 @@ const RISKY = .62;           // taille de la zone de réception risquée
 const PULL_MIN = 16, PULL_MAX = 140;                 // longueur du geste
 const RANGE_MIN = 70, RANGE_MAX = 430;               // distance parcourue par le ballon
 const BRAKE = 1250;                                  // freinage de la pelouse
+const STEP_IN = 55;                                  // un coéquipier vient chercher une passe un peu courte
 const DOSE = 26;                                     // écart de puissance toléré pour une passe parfaite
 const tempo = n => golf ? Math.max(3, 6.5 - n * .07) : time(n);
 const NEW = [, 'wall', 'press', 'lunge'];            // défenseur qui arrive après 1, 2, 3 buts
@@ -141,7 +142,7 @@ let best = +store.get(bestKey()) || 0, muted = store.get('muted') === '1';
 let nodes, cur, ball, score, goals, n, combo, clock, wait, overAt = 0, started;
 let cam = 0, H = 844, S = 1, OX = 0, shake = 0, now = 0;
 let bits = [], notes = [], trail = [];
-let life, fire, bounced, seen, gained = [];
+let fetcher, life, fire, bounced, seen, gained = [];
 let total = +store.get('goals') || 0;
 const wear = {};
 for (const k in ITEMS) wear[k] = ITEMS[k][1].find(i => i[0] === store.get(k) && i[2] <= total) || ITEMS[k][1][0];
@@ -257,6 +258,7 @@ function play() {
 }
 function lose(why) {
   phase = 'dead'; wait = .55; shake = 1; combo = 0; fire = false; lose.why = why; hud();
+  note(ball.x, ball.y - 26, why, 22);                  // on dit tout de suite ce qui s'est passé
   burst(ball.x, ball.y, 12, '#ffffff'); sfx.lose();
 }
 // Seconde chance : on rend le ballon au dernier passeur
@@ -282,7 +284,7 @@ function receive(i, risky = false) {
   if (risky) { m.left = { x: m.x, y: m.y }; m.x = m.alt.x; m.y = m.alt.y; } else if (m.alt) m.left = m.alt;
   m.alt = m.run = null;
   const off = Math.abs(ball.dx * (m.y - ball.y) - ball.dy * (m.x - ball.x));
-  const dosed = !golf || Math.abs(ball.left - Math.hypot(m.x - ball.x, m.y - ball.y)) < DOSE * (fire ? 1.5 : 1);
+  const dosed = ball.left === Infinity ? !golf : Math.abs(ball.left - Math.hypot(m.x - ball.x, m.y - ball.y)) < DOSE * (fire ? 1.5 : 1);
   const perfect = dosed && off < (fire ? HOT_PERFECT : PERFECT), was = fire;
   let pts = 1, txt = '';
   if (perfect) { combo++; pts += Math.min(combo, 5); txt = combo > 1 ? 'Parfait ×' + combo : 'Parfait'; }
@@ -352,7 +354,13 @@ function step(dt) {
     trail.push({ x: ball.x, y: ball.y }); if (trail.length > 22) trail.shift();
     const v = golf ? Math.sqrt(2 * BRAKE * ball.left) + 30 : SPEED;
     ball.x += ball.dx * v * dt; ball.y += ball.dy * v * dt; ball.roll += dt * v / 40;
-    if ((ball.left -= v * dt) <= 0) return lose('Trop court !');
+    if ((ball.left -= v * dt) <= 0) {
+      const m = nodes[cur + 1], gap = o => o && !m.goal ? Math.hypot(ball.x - o.x, ball.y - o.y) : Infinity;
+      if (gap(m) < reach(n) + STEP_IN) { phase = 'fetch'; fetcher = m; m.run = null; }
+      else if (gap(m.alt) < reach(n) * RISKY + STEP_IN) { phase = 'fetch'; fetcher = m.alt; }
+      else lose('Trop court !');
+      return;
+    }
     const low = EDGE + BALL, high = W - low;
     if (ball.x < low && ball.dx < 0 || ball.x > high && ball.dx > 0) {
       if (bounced) return lose('Deuxième rebond !');
@@ -371,6 +379,10 @@ function step(dt) {
       if (m.alt && Math.hypot(ball.x - m.alt.x, ball.y - m.alt.y) < reach(n) * RISKY) return receive(i, true);
     }
     if (ball.y > cam + H || ball.y < cam - 20) lose('Dans le vide !');
+  } else if (phase === 'fetch') {                       // passe courte : pas de bonus, mais pas perdue
+    const o = fetcher, x = ball.x - o.x, y = ball.y - o.y, len = Math.hypot(x, y);
+    if (len <= ORBIT) { ball.left = Infinity; return receive(cur + 1, o === nodes[cur + 1].alt); }
+    o.x += x / len * 230 * dt; o.y += y / len * 230 * dt;
   } else if (phase === 'goal') {
     const g = nodes[cur];
     ball.x += ball.dx * 40 * dt; ball.y += (g.y - 17 - ball.y) * (1 - Math.exp(-dt * 12));
@@ -533,7 +545,7 @@ function draw() {
   ctx.globalAlpha = 1;
 
   nodes.forEach((m, i) => {
-    if (m.y < cam - 60 || m.y > cam + H + 60 || (mode === 'home' && i > 1)) return;
+    if (m.y < cam - 260 || m.y > cam + H + 60 || (mode === 'home' && i > 1)) return;    // marge : son défenseur est plus bas que lui
     if (m.goal) return person(keeperX(m), m.y + 5, Math.PI / 2, '#ffe08a', '#3a2c25', 1, 24);
     const to = nodes[i + 1], look = i === cur ? (to ? Math.atan2(to.y - m.y, to.x - m.x) : -1.57) : Math.atan2(ball.y - m.y, ball.x - m.x);
     ctx.globalAlpha = i < cur ? .45 : 1;
