@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <title>Une-deux</title>
-<meta name="claude:search" content="Une-deux, a one-tap football arcade game in French. The ball circles your player; tap to pass it to the next teammate, bounce it once off the touchline, avoid several kinds of defenders, then beat the goalkeeper. Endless short rounds with a best score, and balls, shirts and pitches to unlock. Minimal top-down pitch. Also: soccer passing game, timing game.">
+<meta name="claude:search" content="Une-deux, a one-thumb football arcade game in French. Pull back like in a golf game to set direction and power, release to pass to the next teammate, bounce it once off the touchline, avoid several kinds of defenders, then beat the goalkeeper. Endless short rounds with a best score, and balls, shirts and pitches to unlock. Minimal top-down pitch. A one-tap timing aim is also available. Also: soccer passing game, slingshot game.">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="description" content="Un doigt, un ballon, des passes. Jusqu'où iras-tu ?">
 <meta name="theme-color" content="#2f7d5b">
@@ -40,9 +40,9 @@ h1{font-size:52px;font-weight:800;line-height:1.05;letter-spacing:-.02em}
 #why{font-size:26px;font-weight:800}
 #go{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom,0px) + 28px);
   min-height:54px;padding:0 34px;border:0;border-radius:27px;background:#fff;color:#17382b;font:inherit;font-size:19px;font-weight:800}
-#go[hidden],#open[hidden],#locker[hidden]{display:none}
-#open{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom,0px) + 92px);
-  min-height:46px;padding:0 22px;border:0;border-radius:23px;background:#0004;color:#fff;font:inherit}
+#go[hidden],#menu[hidden],#locker[hidden]{display:none}
+#menu{position:absolute;left:0;right:0;bottom:calc(env(safe-area-inset-bottom,0px) + 92px);display:flex;gap:10px;justify-content:center;pointer-events:none}
+#menu button{pointer-events:auto;min-height:46px;padding:0 22px;border:0;border-radius:23px;background:#0004;color:#fff;font:inherit}
 #gain{color:#ffd76a}
 #locker{position:absolute;inset:0;overflow-y:auto;touch-action:pan-y;background:#17382b;
   padding:calc(env(safe-area-inset-top,0px) + 20px) 16px calc(env(safe-area-inset-bottom,0px) + 24px)}
@@ -58,13 +58,13 @@ h1{font-size:52px;font-weight:800;line-height:1.05;letter-spacing:-.02em}
 </style>
 </head>
 <body>
-<canvas id="c" role="img" aria-label="Terrain de foot vu de dessus. Touche l'écran ou appuie sur Espace pour faire la passe."></canvas>
+<canvas id="c" role="img" aria-label="Terrain de foot vu de dessus. Tire en arrière puis relâche pour faire la passe. Au clavier : flèches pour viser et doser, Espace pour tirer."></canvas>
 <div id="score" hidden>0</div>
 <div id="heat" hidden aria-hidden="true"><i></i><i></i><i></i></div>
 <div id="life" hidden role="img" aria-label="Seconde chance disponible"><svg viewBox="0 0 24 24"><path d="M12 21S3 15 3 8.8A4.8 4.8 0 0 1 12 6.5a4.8 4.8 0 0 1 9 2.3C21 15 12 21 12 21z"/></svg></div>
 <section class="panel" id="home">
   <h1>Une-deux</h1>
-  <p>Touche l'écran quand le ballon pointe vers ton coéquipier. Un seul rebond sur les bords.</p>
+  <p id="how"></p>
   <p id="homeBest"></p>
 </section>
 <section class="panel" id="over" hidden aria-live="polite">
@@ -73,7 +73,7 @@ h1{font-size:52px;font-weight:800;line-height:1.05;letter-spacing:-.02em}
   <p id="detail"></p>
   <p id="gain"></p>
 </section>
-<button id="open">Vestiaire</button>
+<div id="menu"><button id="open">Vestiaire</button><button id="aim">Visée : golf</button></div>
 <button id="go">Jouer</button>
 <button id="mute" aria-label="Couper le son" aria-pressed="false">
   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9z"/><path class="on" d="M16.5 9a4 4 0 0 1 0 6M19 6.5a8 8 0 0 1 0 11"/><path class="off" d="M17 9.5l5 5M22 9.5l-5 5"/></svg>
@@ -92,6 +92,12 @@ const BALL = 8, DEF = 14, SPEED = 640;
 const PERFECT = 11;          // écart maximal pour une passe parfaite
 const HOT = 3, HOT_PERFECT = 17, HOT_SPEED = .85;    // « en feu » : série requise, tolérance, ralenti
 const RISKY = .62;           // taille de la zone de réception risquée
+// Visée golf : tirer en arrière donne la direction et la puissance
+const PULL_MIN = 16, PULL_MAX = 140;                 // longueur du geste
+const RANGE_MIN = 70, RANGE_MAX = 430;               // distance parcourue par le ballon
+const BRAKE = 1250;                                  // freinage de la pelouse
+const DOSE = 26;                                     // écart de puissance toléré pour une passe parfaite
+const tempo = n => golf ? Math.max(3, 6.5 - n * .07) : time(n);
 const NEW = [, 'wall', 'press', 'lunge'];            // défenseur qui arrive après 1, 2, 3 buts
 const RUNS = 4;              // buts avant les coéquipiers en mouvement
 const spin   = n => Math.min(4.3, 2.4 + n * .035);   // vitesse du ballon (rad/s)
@@ -129,7 +135,9 @@ const store = {
 /* ---------- État ---------- */
 let mode = 'home';           // home | play | over | locker
 let phase = 'orbit';         // orbit | fly | goal | dead
-let best = +store.get('best') || 0, muted = store.get('muted') === '1';
+let golf = store.get('aim') !== 'timing', drag = null, keyAim = null;
+const bestKey = () => golf ? 'best.golf' : 'best';   // un record par visée
+let best = +store.get(bestKey()) || 0, muted = store.get('muted') === '1';
 let nodes, cur, ball, score, goals, n, combo, clock, wait, overAt = 0, started;
 let cam = 0, H = 844, S = 1, OX = 0, shake = 0, now = 0;
 let bits = [], notes = [], trail = [];
@@ -192,10 +200,10 @@ const keeperX = (g, t = now) => g.x + Math.sin(t * g.w + g.ph) * g.amp;
 const NAMES = { patrol: 'Défenseur', wall: 'Le mur : vise le trou', press: 'Presseur : joue vite !', lunge: 'Tacleur : méfie-toi du « ! »' };
 // Nouvelle possession : chrono, presseur, et présentation des nouveautés
 function possess(extra = 0) {
-  const m = nodes[cur + 1]; phase = 'orbit'; clock = time(n) + extra; trail = [];
+  const m = nodes[cur + 1]; phase = 'orbit'; clock = tempo(n) + extra; trail = [];
   if (!m) return;
   if (m.def?.kind === 'press') {
-    m.def.t0 = now + extra; m.def.T = Math.max(4, time(n) * .8);
+    m.def.t0 = now + extra; m.def.T = Math.max(golf ? 3.4 : 4, tempo(n) * .8);
     clock = m.def.T * .8 + extra;
   }
   const first = (k, x, y, s) => { if (!seen.has(k)) { seen.add(k); notes.push({ x: clamp(x, 135, W - 135), y, s, size: 17, t: 2.2 }); } };
@@ -220,8 +228,24 @@ function tap() {
   unlock();
   if (mode === 'home') return play();
   if (mode === 'over') { if (performance.now() - overAt > 450) play(); return; }
+  if (!golf) shoot();
+}
+// Visée en cours : { a: angle, d: distance que parcourra le ballon }, ou null
+function aiming() {
+  if (!golf) return null;
+  if (!drag) return keyAim;
+  const x = (drag.sx - drag.x) / S, y = (drag.sy - drag.y) / S, pull = Math.hypot(x, y);
+  if (pull < PULL_MIN) return null;
+  return { a: Math.atan2(y, x), d: RANGE_MIN + (RANGE_MAX - RANGE_MIN) * clamp((pull - PULL_MIN) / (PULL_MAX - PULL_MIN), 0, 1) };
+}
+function release() {
+  const aim = aiming(); drag = keyAim = null;
+  if (aim && mode === 'play' && phase === 'orbit') { ball.a = aim.a; ball.r = ORBIT; shoot(aim.d); }
+}
+function shoot(range = Infinity) {
   if (phase !== 'orbit') return;
   const c = nodes[cur];
+  ball.left = range;
   ball.dx = Math.cos(ball.a); ball.dy = Math.sin(ball.a);
   ball.x = c.x + ball.dx * ball.r; ball.y = c.y + ball.dy * ball.r;
   phase = 'fly'; started = true; bounced = false; trail = [];
@@ -229,7 +253,7 @@ function tap() {
 }
 function play() {
   if (mode === 'over') reset();
-  mode = 'play'; ui();
+  mode = 'play'; drag = keyAim = null; ui();
 }
 function lose(why) {
   phase = 'dead'; wait = .55; shake = 1; combo = 0; fire = false; lose.why = why; hud();
@@ -244,7 +268,7 @@ function revive() {
 function finish() {
   mode = 'over'; overAt = performance.now();
   const record = score > best;
-  if (record) { best = score; store.set('best', best); }
+  if (record) { best = score; store.set(bestKey(), best); }
   $('why').textContent = record ? 'Nouveau record !' : lose.why;
   $('final').textContent = score;
   $('detail').textContent = goals + (goals > 1 ? ' buts' : ' but') + ' · Record ' + best;
@@ -258,7 +282,8 @@ function receive(i, risky = false) {
   if (risky) { m.left = { x: m.x, y: m.y }; m.x = m.alt.x; m.y = m.alt.y; } else if (m.alt) m.left = m.alt;
   m.alt = m.run = null;
   const off = Math.abs(ball.dx * (m.y - ball.y) - ball.dy * (m.x - ball.x));
-  const perfect = off < (fire ? HOT_PERFECT : PERFECT), was = fire;
+  const dosed = !golf || Math.abs(ball.left - Math.hypot(m.x - ball.x, m.y - ball.y)) < DOSE * (fire ? 1.5 : 1);
+  const perfect = dosed && off < (fire ? HOT_PERFECT : PERFECT), was = fire;
   let pts = 1, txt = '';
   if (perfect) { combo++; pts += Math.min(combo, 5); txt = combo > 1 ? 'Parfait ×' + combo : 'Parfait'; }
   else combo = 0;
@@ -316,13 +341,18 @@ function step(dt) {
 
   if (phase === 'orbit') {
     const c = nodes[cur];
-    ball.a += spin(n) * ball.dir * dt; ball.roll += dt * 5;
+    if (golf) {                                         // le ballon se place du côté visé
+      const aim = aiming();
+      if (aim) { const e = Math.atan2(Math.sin(aim.a - ball.a), Math.cos(aim.a - ball.a)) * (1 - Math.exp(-dt * 22)); ball.a += e; ball.roll += e * 3; }
+    } else { ball.a += spin(n) * ball.dir * dt; ball.roll += dt * 5; }
     ball.r += (ORBIT - ball.r) * (1 - Math.exp(-dt * 14));
     ball.x = c.x + Math.cos(ball.a) * ball.r; ball.y = c.y + Math.sin(ball.a) * ball.r;
     if (mode === 'play' && started && (clock -= dt) <= 0) lose(nodes[cur + 1].def?.kind === 'press' ? 'Pressé !' : 'Taclé !');
   } else if (phase === 'fly') {
     trail.push({ x: ball.x, y: ball.y }); if (trail.length > 22) trail.shift();
-    ball.x += ball.dx * SPEED * dt; ball.y += ball.dy * SPEED * dt; ball.roll += dt * 16;
+    const v = golf ? Math.sqrt(2 * BRAKE * ball.left) + 30 : SPEED;
+    ball.x += ball.dx * v * dt; ball.y += ball.dy * v * dt; ball.roll += dt * v / 40;
+    if ((ball.left -= v * dt) <= 0) return lose('Trop court !');
     const low = EDGE + BALL, high = W - low;
     if (ball.x < low && ball.dx < 0 || ball.x > high && ball.dx > 0) {
       if (bounced) return lose('Deuxième rebond !');
@@ -411,6 +441,34 @@ function drawBall() {
   for (let i = 0; i < 5; i++) { const a = roll + i * 1.2566; disc(x + Math.cos(a) * 7.6, y + Math.sin(a) * 7.6, 2.3); }
   ctx.restore();
 }
+// Trajectoire prévue : complète au début, puis de plus en plus courte
+function drawAim(c) {
+  const aim = aiming();
+  if (!aim) {
+    if (started || mode !== 'play') return;
+    const k = calm.matches ? 1 : Math.min(1, now % 1.6 / 1), y = c.y + 64 + k * 70;    // démonstration du geste
+    ctx.strokeStyle = '#ffffff80'; ctx.lineWidth = 3; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(c.x, c.y + 64); ctx.lineTo(c.x, y); ctx.stroke();
+    ctx.fillStyle = '#fff'; disc(c.x, y, 11); label('Tire en arrière, puis relâche', c.x, c.y + 172, 18);
+    return;
+  }
+  const low = EDGE + BALL, high = W - low, show = n < 4 ? 1 : Math.max(.45, .8 - n * .01), power = (aim.d - RANGE_MIN) / (RANGE_MAX - RANGE_MIN);
+  let ux = Math.cos(aim.a), uy = Math.sin(aim.a), hits = 0;
+  let x = clamp(c.x + ux * ORBIT, low, high), y = c.y + uy * ORBIT;
+  ctx.fillStyle = '#fff';
+  for (let d = 0, k = 1; d < aim.d * show; d += 2, k++) {
+    x += ux * 2; y += uy * 2;
+    if (x < low && ux < 0 || x > high && ux > 0) { if (hits++) break; ux = -ux; }
+    if (k % 7 === 0) { ctx.globalAlpha = show === 1 ? .9 : .9 * (1 - d / (aim.d * show)) + .1; disc(x, y, 2.5); }
+  }
+  ctx.globalAlpha = 1;
+  if (show === 1 && hits < 2) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(x, y, 7, 0, 6.2832); ctx.stroke(); }
+  // Élastique derrière le joueur : sa longueur montre la puissance
+  const len = 26 + power * 62, bx = c.x - Math.cos(aim.a) * len, by = c.y - Math.sin(aim.a) * len;
+  ctx.strokeStyle = '#ffd76a'; ctx.lineWidth = 6; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(c.x - Math.cos(aim.a) * 26, c.y - Math.sin(aim.a) * 26); ctx.lineTo(bx, by); ctx.stroke();
+  ctx.fillStyle = '#ffd76a'; disc(bx, by, 8);
+}
 function drawGoal(g) {
   const l = g.x - g.half, w = g.half * 2, d = 30 + (g.net || 0) * 9;
   ctx.strokeStyle = '#ffffff70'; ctx.lineWidth = 2.5;
@@ -455,6 +513,7 @@ function draw() {
     }
   }
   if (phase === 'orbit') {                              // visée, plus courte avec l'expérience
+   if (golf) drawAim(c); else {
     const len = n < 3 ? 170 : 62, ux = Math.cos(ball.a), uy = Math.sin(ball.a);
     ctx.fillStyle = '#fff';
     const low = EDGE + BALL, high = W - low;
@@ -463,8 +522,9 @@ function draw() {
       ctx.globalAlpha = .85 * (1 - d / len); disc(x, ball.y + uy * d, 2.2);
     }
     ctx.globalAlpha = 1;
+   }
     if (started && mode === 'play') {                   // temps restant
-      const p = clamp(clock / time(n), 0, 1);
+      const p = clamp(clock / tempo(n), 0, 1);
       ctx.strokeStyle = p < .3 ? css(pal[2]) : '#ffffffd0'; ctx.lineWidth = 4; ctx.lineCap = 'round';
       ctx.beginPath(); ctx.arc(c.x, c.y, 23, -1.5708, -1.5708 + 6.2832 * p); ctx.stroke();
     }
@@ -525,9 +585,11 @@ function items() {
 }
 function ui() {
   $('home').hidden = mode !== 'home'; $('over').hidden = mode !== 'over';
-  $('score').hidden = $('heat').hidden = mode !== 'play'; $('go').hidden = $('open').hidden = mode === 'play' || mode === 'locker';
+  $('score').hidden = $('heat').hidden = mode !== 'play'; $('go').hidden = $('menu').hidden = mode === 'play' || mode === 'locker';
   $('locker').hidden = mode !== 'locker'; $('mute').hidden = mode === 'locker';
   $('go').textContent = mode === 'over' ? 'Rejouer' : 'Jouer';
+  $('aim').textContent = golf ? 'Visée : golf' : 'Visée : timing';
+  $('how').textContent = (golf ? 'Tire en arrière pour viser et doser, puis relâche.' : 'Touche l\'écran quand le ballon pointe vers ton coéquipier.') + ' Un seul rebond sur les bords.';
   $('homeBest').textContent = best ? 'Record ' + best : '';
   $('mute').setAttribute('aria-pressed', muted); hud();
 }
@@ -538,15 +600,33 @@ function resize() {
   if (nodes) cam = camGoal();
 }
 addEventListener('resize', resize);
-addEventListener('pointerdown', e => { if (e.isPrimary && !e.target.closest('#mute,#open,#locker')) { e.preventDefault(); tap(); } });
+addEventListener('pointerdown', e => { if (e.isPrimary && !e.target.closest('#mute,#menu,#locker')) {
+  e.preventDefault();
+  if (golf && mode === 'play') { unlock(); drag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, x: e.clientX, y: e.clientY }; try { e.target.setPointerCapture(e.pointerId); } catch {} }
+  else tap();
+} });
+addEventListener('pointermove', e => { if (drag?.id === e.pointerId) { drag.x = e.clientX; drag.y = e.clientY; } });
+addEventListener('pointerup', e => { if (drag?.id === e.pointerId) { drag.x = e.clientX; drag.y = e.clientY; release(); } });
+addEventListener('pointercancel', () => drag = null);
 addEventListener('pointerup', unlock);                  // iOS n'autorise le son qu'au relâchement
 addEventListener('keydown', e => {
   if (mode === 'locker' && e.code === 'Escape') return locker(false);
-  if (e.target.closest?.('#mute,#open,#locker') || e.repeat || mode === 'locker') return;
+  if (e.target.closest?.('#mute,#menu,#locker') || mode === 'locker') return;
+  const turn = { ArrowLeft: [-.05, 0], ArrowRight: [.05, 0], ArrowUp: [0, 12], ArrowDown: [0, -12] }[e.code];
+  if (golf && mode === 'play' && (turn || e.code === 'Space')) {
+    e.preventDefault(); drag = null; keyAim ||= { a: -Math.PI / 2, d: 190 };
+    if (turn) { keyAim.a += turn[0]; keyAim.d = clamp(keyAim.d + turn[1], RANGE_MIN, RANGE_MAX); } else if (!e.repeat) release();
+    return;
+  }
+  if (e.repeat) return;
   if (e.code === 'Space' || e.code === 'Enter') { e.preventDefault(); tap(); }
 });
 $('mute').addEventListener('click', () => { muted = !muted; store.set('muted', muted ? 1 : 0); ui(); $('mute').blur(); });
 $('open').addEventListener('click', () => locker(true));
+$('aim').addEventListener('click', () => {
+  golf = !golf; store.set('aim', golf ? 'golf' : 'timing'); best = +store.get(bestKey()) || 0;
+  reset(); mode = 'home'; ui();
+});
 $('close').addEventListener('click', () => locker(false));
 $('items').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b || b.getAttribute('aria-disabled') === 'true') return;
