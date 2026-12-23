@@ -198,7 +198,7 @@ function possess(extra = 0) {
     m.def.t0 = now + extra; m.def.T = Math.max(4, time(n) * .8);
     clock = m.def.T * .8 + extra;
   }
-  const first = (k, x, y, s) => { if (!seen.has(k)) { seen.add(k); notes.push({ x: clamp(x, 110, W - 110), y, s, size: 17, t: 2.2 }); } };
+  const first = (k, x, y, s) => { if (!seen.has(k)) { seen.add(k); notes.push({ x: clamp(x, 135, W - 135), y, s, size: 17, t: 2.2 }); } };
   if (m.def && m.def.kind !== 'patrol') first(m.def.kind, nodes[cur].x, nodes[cur].y + 84, NAMES[m.def.kind]);
   if (m.alt) first('alt', m.alt.x, m.alt.y - 44, 'Plus dur : +4');
   if (m.run) first('run', m.x, m.y - 56, 'Il se démarque');
